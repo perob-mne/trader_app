@@ -13,7 +13,8 @@ A small trading workbench that starts with a few simple features and grows witho
 
 ## Non-goals for v1
 
-- No UI, no trading engine, no broker/exchange integration (not even a fake live feed).
+- No trading engine, no broker/exchange integration, no fake live feed.
+- No packaged desktop app (Electron/Tauri). The first window is a local browser page.
 - No portfolios of many holdings, no options, futures, or multi-leg orders.
 - No user accounts, sessions, or authorization.
 - No live market data, no order routing, no positions/PnL engine.
@@ -28,9 +29,11 @@ A small trading workbench that starts with a few simple features and grows witho
 | ETFs only (`kind: "etf"`) | Equities, bonds, options, futures, CFDs |
 | Sample of a few UCITS ETFs | Full universe, search, or vendor symbology |
 | JSON file store (collections, ids, CRUD) | Postgres, SQLite, or any networked DB |
-| Domain types + persistence port | HTTP API, jobs, UI |
+| Domain types + persistence port | Jobs, broker APIs |
+| Sample close series (`prices` collection) | Live/vendor market data |
+| One Vite + React page: pick an ETF, see a line chart | Multi-window desktop shell, watchlists, order ticket |
 
-v1 is a **library-shaped core** you can import and a **sample dataset** you can load. It is not an application yet.
+v1 is a **library-shaped core**, a **sample dataset**, and a **local chart window** over that sample. It is not a trading product yet.
 
 ## Stack
 
@@ -42,9 +45,10 @@ Greenfield repo → **TypeScript (Node 20+)**, ESM. Conventional and boring on p
 | Runtime | Node.js 20+ |
 | Module system | ESM (`"type": "module"`) |
 | Persistence v1 | JSON files under `data/db/` |
+| First window | Vite + React in the browser (`web/`) |
 | Tests | Node's built-in test runner + `tsx` |
 
-Python, a web framework, or a broker SDK would be extra surface area before we have domain boundaries.
+Python, Electron, or a broker SDK would be extra surface area before we have domain boundaries.
 
 ## Architecture
 
@@ -52,17 +56,18 @@ Modular monolith with a persistence **port** and a JSON **adapter**. Later adapt
 
 ```mermaid
 flowchart TB
-  subgraph later [Later versions - not in v1]
-    API[HTTP / UI]
-    App[Application services]
+  subgraph later [Later versions]
     MD[Market data port]
     ORD[Orders port]
     AUTH[Auth]
   end
 
-  subgraph v1 [v1 in this repo]
+  subgraph v1 [v1 / v1.1 in this repo]
+    UI[web: Vite + React chart]
+    API[api: HTTP /api]
+    App[app: catalog]
     Scripts[scripts/load-sample]
-    Domain[domain: Instrument, ISIN]
+    Domain[domain: Instrument, PriceSeries]
     Port[data: Store / Collection]
     JSON[JsonFileStore]
     Files[("data/db/*.json")]
@@ -73,6 +78,7 @@ flowchart TB
     PG[PostgresStore]
   end
 
+  UI --> API
   API --> App
   App --> Domain
   App --> Port
@@ -87,7 +93,7 @@ flowchart TB
   Port -.-> PG
 ```
 
-Call flow in v1: `load-sample` reads seed JSON, validates with `parseInstrument`, writes through `Store.collection("instruments")`. Nothing in `domain/` knows about files.
+Call flow: `npm run dev` seeds the JSON store, serves `GET /api/instruments` and `GET /api/instruments/:isin/prices`, and opens a Vite page that lists ETFs and draws one close series. `load-sample` still works on its own. Nothing in `domain/` knows about files or HTTP.
 
 ### Module boundaries
 
@@ -96,12 +102,13 @@ Call flow in v1: `load-sample` reads seed JSON, validates with `parseInstrument`
 | **Domain** | `src/domain/` | nothing below it | `fs`, HTTP, `JsonFileStore` |
 | **Persistence port** | `src/data/store.ts` | generic record shapes only | instrument validation, file paths |
 | **JSON adapter** | `src/data/json-store.ts` | the port | domain types (it is collection-agnostic) |
-| **Scripts** | `src/scripts/` | domain + data | be imported by domain or data |
+| **App** | `src/app/` | domain + store port | `JsonFileStore`, HTTP, React |
+| **API** | `src/api/` | app + data adapters | React |
+| **Web UI** | `web/` | HTTP JSON from `/api` | the JSON store, Node `fs` |
+| **Scripts** | `src/scripts/` | app + data | be imported by domain |
 
 Reserved folders (create when the feature exists, not as empty stubs):
 
-- `src/app/` — use-cases (load instruments, later place order, later value position)
-- `src/api/` — HTTP
 - `src/market/` — market-data port + adapters
 - `src/orders/` — order port + adapters
 - `src/auth/` — identity
@@ -115,17 +122,22 @@ Reserved folders (create when the feature exists, not as empty stubs):
 ├── README.md                 ← you are here (source of truth)
 ├── package.json
 ├── tsconfig.json
+├── vite.config.ts
 ├── data/
 │   ├── sample/               ← committed seed data
-│   │   └── instruments.json
+│   │   ├── instruments.json
+│   │   └── prices.json
 │   └── db/                   ← live "database"; JSON files gitignored
+├── web/                      ← Vite + React chart window
 └── src/
     ├── index.ts              ← public imports
-    ├── domain/instrument.ts  ← Instrument + ISIN rules
+    ├── domain/               ← Instrument + PriceSeries
     ├── data/
     │   ├── store.ts          ← Store / Collection port
     │   └── json-store.ts     ← JSON file adapter
-    └── scripts/load-sample.ts
+    ├── app/                  ← catalog + sample loader
+    ├── api/server.ts         ← GET /api/instruments, /prices
+    └── scripts/              ← load-sample, dev
 ```
 
 ## Data model: Instrument
@@ -163,6 +175,22 @@ Five accumulating UCITS ETFs (illustrative names/TERs, not a live feed):
 | `IE00BKM4GZ66` | IS3N | MSCI Emerging Markets IMI |
 
 Committed at `data/sample/instruments.json`.
+
+## Data model: PriceSeries
+
+One JSON record per ISIN in collection `prices`. Nested `points` are sample **daily closes**, not ticks and not a live feed.
+
+| Field | v1 meaning | Later |
+| --- | --- | --- |
+| `id` | Same string as `isin` | May flatten to `price_bars(isin, date)` in SQL |
+| `isin` | Instrument identity | Unchanged |
+| `currency` | Series currency (ISO 4217) | Distinct from listing quote currency |
+| `points[].date` | `YYYY-MM-DD` (UTC calendar day) | Unchanged |
+| `points[].close` | Synthetic close > 0 | Vendor bar; do not fetch HTTP from domain |
+
+The chart UI selects **one** ISIN at a time (v1 constraint). Sample points are generated, illustrative, and labelled in the UI as not live market data.
+
+Committed at `data/sample/prices.json`.
 
 ## JSON store conventions
 
@@ -216,7 +244,7 @@ Each step adds a module or adapter. None requires changing Instrument identity (
 | Version | Add | Keep |
 | --- | --- | --- |
 | **v1 (this)** | Domain `Instrument`, `Store` port, `JsonFileStore`, sample ETFs | — |
-| **v1.1** | Thin app service: list/get instruments | JSON store |
+| **v1.1 (this)** | `PriceSeries`, `prices` collection, catalog app service, local HTTP API, Vite chart window | JSON store, ETFs only, one ISIN on the chart |
 | **v2** | `PostgresStore` implementing `Store`; migrate JSON → SQL | Domain unchanged |
 | **v3** | Auth module (who is the user); still no broker | Ports unchanged |
 | **v4** | Market-data **port** (`getLastPrice(isin)`). Stub adapter in-process; real vendor behind the same port | Do not fetch HTTP from domain |
@@ -266,11 +294,23 @@ interface OrderService {
 - **Why:** First release is “simple single ISINs and ETFs”. Listings and other asset classes are known extension points.
 - **Consequences:** Same ISIN listed on Xetra and LSE is still one instrument. Quote currency and MIC wait for a `Listing` type. Changing `id` to UUID later is a migration, not a domain rename.
 
-### ADR-5 — No UI, no engine, no broker in v1
+### ADR-5 — No engine, no broker in v1
 
-- **Decision:** Ship README + importable data module + sample JSON only.
+- **Decision:** No trading engine, no broker SDK, no live market-data vendor.
 - **Why:** Architecture first. A fake broker API now would freeze the wrong shape.
-- **Consequences:** There is nothing to click and no prices to trade. App, API, and adapters come in the versions above.
+- **Consequences:** The chart uses sample JSON closes. Real `MarketData` / `OrderService` ports stay later (v4/v5).
+
+### ADR-7 — Browser window (Vite + React), not Electron
+
+- **Decision:** One local web page under `web/`, Vite + React, SVG line chart. `npm run dev` starts the JSON API and the Vite server.
+- **Why:** The first request was a basic window showing a graph. The repo had no desktop shell; a browser page is enough and stays inside the TypeScript monolith.
+- **Consequences:** Open `http://127.0.0.1:5173`. There is no packaged `.app` / `.exe`. The UI talks only to `/api`; it does not import `JsonFileStore`.
+
+### ADR-8 — Sample `prices` collection, one series per ISIN
+
+- **Decision:** `Store.collection("prices")` holds one record per ISIN (`id === isin`) with nested `{ date, close }` points. Seed data is synthetic weekdays, not a scraped history.
+- **Why:** The chart needs a history; the JSON store is collection-oriented; v1 still forbids live market data and still shows a single ISIN.
+- **Consequences:** Nested points are a document shape. A later Postgres adapter can flatten to `price_bars(isin, date)` while `createCatalog().getPriceSeries` keeps returning this DTO. Do not treat these numbers as tradable.
 
 ### ADR-6 — Seed data is committed; live DB files are not
 
@@ -287,9 +327,12 @@ npm install
 npm run typecheck
 npm test
 npm run load-sample
+npm run dev
 ```
 
-`load-sample` writes `data/db/instruments.json` (gitignored) and prints the five ETFs. Run it again: it **upserts** by ISIN, so the file converges to the sample set for those ids (it does not delete extra records you inserted by hand).
+Then open **http://127.0.0.1:5173**. Pick an ETF in the left list; the line chart is that ISIN's sample closes.
+
+`dev` loads sample instruments + prices into `data/db/`, serves the API on `http://127.0.0.1:8787`, and proxies `/api` from Vite. `load-sample` writes `data/db/instruments.json` and `data/db/prices.json` (gitignored) and prints the five ETFs. Run it again: it **upserts** by ISIN, so the file converges to the sample set for those ids (it does not delete extra records you inserted by hand).
 
 Import the module from other TypeScript (via `tsx` or after `npm run build`):
 
@@ -309,6 +352,7 @@ import { parseInstrument } from "./src/domain/instrument.ts";
 - New features get a folder and a port; they do not reach into `json-store.ts`.
 - New instrument kinds extend the union and the parser; they do not create a second “security” type.
 - Sample data stays small and illustrative. Do not scrape or commit a market universe.
+- The chart stays on **one ISIN**. A comparison overlay or watchlist is a later product decision.
 - Update this README (especially the decision log) in the same PR as an architecture change.
 - Do not add a real broker SDK until there is an orders or market-data port for it to implement.
 
