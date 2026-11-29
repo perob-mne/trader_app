@@ -15,11 +15,28 @@ export interface PricePoint {
   close: number;
 }
 
+export interface MarketQuote {
+  last: number;
+  previousClose?: number;
+  change?: number;
+  changePercent?: number;
+  currency: string;
+  asOf?: string;
+}
+
+export type MarketSource = "yahoo" | "json-cache" | "sample";
+
 export interface PriceSeries {
   id: string;
   isin: string;
   currency: string;
   points: PricePoint[];
+  source: MarketSource;
+  delayed: boolean;
+  fetchedAt?: string;
+  vendorSymbol?: string;
+  quote?: MarketQuote;
+  warning?: string;
 }
 
 async function request<T>(path: string): Promise<T> {

@@ -1,0 +1,29 @@
+{
+  "chart": {
+    "result": [
+      {
+        "meta": {
+          "currency": "EUR",
+          "symbol": "VWCE.DE",
+          "instrumentType": "ETF",
+          "regularMarketPrice": 165.46,
+          "regularMarketChangePercent": 1.224,
+          "chartPreviousClose": 163.46,
+          "regularMarketTime": 1732809600,
+          "gmtoffset": 3600,
+          "exchangeTimezoneName": "Europe/Berlin",
+          "priceHint": 2
+        },
+        "timestamp": [1732492800, 1732579200, 1732665600, 1732752000],
+        "indicators": {
+          "quote": [
+            {
+              "close": [163.0, null, 163.46, 165.46]
+            }
+          ]
+        }
+      }
+    ],
+    "error": null
+  }
+}

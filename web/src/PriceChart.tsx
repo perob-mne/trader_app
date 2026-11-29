@@ -9,9 +9,10 @@ interface Props {
   ticker: string;
   currency: string;
   points: PricePoint[];
+  live?: boolean;
 }
 
-export function PriceChart({ ticker, currency, points }: Props) {
+export function PriceChart({ ticker, currency, points, live = false }: Props) {
   const [hover, setHover] = useState<number | null>(null);
 
   const geometry = useMemo(() => {
@@ -38,7 +39,7 @@ export function PriceChart({ ticker, currency, points }: Props) {
   }, [points]);
 
   if (points.length === 0) {
-    return <p className="empty">No sample closes for this ISIN.</p>;
+    return <p className="empty">No closes for this ISIN.</p>;
   }
 
   const active = hover === null ? points.length - 1 : hover;
@@ -50,7 +51,7 @@ export function PriceChart({ ticker, currency, points }: Props) {
         className="chart"
         viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
         role="img"
-        aria-label={`${ticker} sample close series in ${currency}`}
+        aria-label={`${ticker} ${live ? "delayed" : "sample"} close series in ${currency}`}
         onMouseLeave={() => setHover(null)}
         onMouseMove={(event) => {
           const svg = event.currentTarget;

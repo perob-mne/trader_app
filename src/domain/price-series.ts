@@ -1,7 +1,6 @@
 /**
- * Sample close series for one ISIN. v1 stores synthetic points in the JSON
- * `prices` collection so the chart UI has something to draw. This is not a
- * market-data vendor feed — that arrives later behind a MarketData port.
+ * Close series for one ISIN. Domain shape only: date + close. Live vs sample
+ * provenance lives on the MarketData DTO (`src/market/port.ts`), not here.
  */
 
 import { isValidIsin } from "./instrument.js";

@@ -17,6 +17,19 @@ export {
 } from "./domain/price-series.js";
 export { createCatalog, type Catalog } from "./app/catalog.js";
 export {
+  MarketDataError,
+  createCachedMarketData,
+  createJsonMarketData,
+  createLiveMarketData,
+  createYahooMarketData,
+  YAHOO_SYMBOLS_BY_ISIN,
+  type CachedMarketData,
+  type MarketData,
+  type MarketQuote,
+  type MarketSeries,
+  type MarketSource,
+} from "./market/index.js";
+export {
   JsonFileStore,
   DuplicateIdError,
   NotFoundError,

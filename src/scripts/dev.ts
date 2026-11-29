@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { createServer as createViteServer } from "vite";
 import { listenApi } from "../api/server.js";
 import { JsonFileStore } from "../data/json-store.js";
+import { createLiveMarketData } from "../market/live.js";
 import { loadRepoSample } from "./repo-sample.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -11,7 +12,9 @@ const uiPort = Number(process.env.UI_PORT ?? 5173);
 
 const { instruments, prices } = await loadRepoSample(repoRoot);
 const store = new JsonFileStore(path.join(repoRoot, "data/db"));
-const api = await listenApi(store, { port: apiPort });
+const market = createLiveMarketData(store);
+const api = await listenApi(store, { port: apiPort, market });
+await market.warm(instruments.map((row) => row.isin));
 
 const vite = await createViteServer({
   configFile: path.join(repoRoot, "vite.config.ts"),
@@ -26,8 +29,9 @@ const vite = await createViteServer({
 });
 await vite.listen();
 
+const mode = (process.env.MARKET_DATA ?? "yahoo").toLowerCase() === "json" ? "json" : "yahoo";
 console.log(
-  `Sample store: ${instruments.length} ETFs, ${prices.length} price series`,
+  `Store: ${instruments.length} ETFs, ${prices.length} seeded series; market=${mode} (JSON cache/fallback)`,
 );
 console.log(`API  ${api.url}`);
 vite.printUrls();
