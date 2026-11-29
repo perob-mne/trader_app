@@ -1,2 +1,324 @@
 # trader_app
-My Trading app
+
+Working name: **trader_app**. This is a repository/working title, not a product brand. Rename before any public launch.
+
+A small trading workbench that starts with a few simple features and grows without rewriting the core. This README is the durable source of truth for guidelines and architecture decisions.
+
+## Goals
+
+- Design a **modular monolith** that can grow: instruments first, then market data, orders, auth, and a real database.
+- Keep v1 **boring and local**: TypeScript on Node, a JSON file store that mimics a database, a handful of ETFs identified by ISIN.
+- Make persistence **swappable**. Domain logic talks to a `Store` / `Collection` port. JSON files today; Postgres (or similar) later, without rewriting instrument rules.
+- Document the path so later versions **add** modules instead of breaking the first layout.
+
+## Non-goals for v1
+
+- No UI, no trading engine, no broker/exchange integration (not even a fake live feed).
+- No portfolios of many holdings, no options, futures, or multi-leg orders.
+- No user accounts, sessions, or authorization.
+- No live market data, no order routing, no positions/PnL engine.
+- No real database server in these first versions.
+- No microservices. One process, one repo, clear module boundaries.
+
+## First-release scope
+
+| In v1 | Out until a later version |
+| --- | --- |
+| Single instruments: one ISIN per record | Multi-holding portfolios / watchlists of many names as a product feature |
+| ETFs only (`kind: "etf"`) | Equities, bonds, options, futures, CFDs |
+| Sample of a few UCITS ETFs | Full universe, search, or vendor symbology |
+| JSON file store (collections, ids, CRUD) | Postgres, SQLite, or any networked DB |
+| Domain types + persistence port | HTTP API, jobs, UI |
+
+v1 is a **library-shaped core** you can import and a **sample dataset** you can load. It is not an application yet.
+
+## Stack
+
+Greenfield repo → **TypeScript (Node 20+)**, ESM. Conventional and boring on purpose.
+
+| Piece | Choice |
+| --- | --- |
+| Language | TypeScript |
+| Runtime | Node.js 20+ |
+| Module system | ESM (`"type": "module"`) |
+| Persistence v1 | JSON files under `data/db/` |
+| Tests | Node's built-in test runner + `tsx` |
+
+Python, a web framework, or a broker SDK would be extra surface area before we have domain boundaries.
+
+## Architecture
+
+Modular monolith with a persistence **port** and a JSON **adapter**. Later adapters (Postgres, a broker, a market-data vendor) plug in at the same seams.
+
+```mermaid
+flowchart TB
+  subgraph later [Later versions - not in v1]
+    API[HTTP / UI]
+    App[Application services]
+    MD[Market data port]
+    ORD[Orders port]
+    AUTH[Auth]
+  end
+
+  subgraph v1 [v1 in this repo]
+    Scripts[scripts/load-sample]
+    Domain[domain: Instrument, ISIN]
+    Port[data: Store / Collection]
+    JSON[JsonFileStore]
+    Files[("data/db/*.json")]
+    Sample[("data/sample/*.json")]
+  end
+
+  subgraph futureAdapter [Same port, later adapter]
+    PG[PostgresStore]
+  end
+
+  API --> App
+  App --> Domain
+  App --> Port
+  App --> MD
+  App --> ORD
+  App --> AUTH
+  Scripts --> Domain
+  Scripts --> Port
+  Port --> JSON
+  JSON --> Files
+  Scripts --> Sample
+  Port -.-> PG
+```
+
+Call flow in v1: `load-sample` reads seed JSON, validates with `parseInstrument`, writes through `Store.collection("instruments")`. Nothing in `domain/` knows about files.
+
+### Module boundaries
+
+| Module | Lives in | May import | Must not |
+| --- | --- | --- | --- |
+| **Domain** | `src/domain/` | nothing below it | `fs`, HTTP, `JsonFileStore` |
+| **Persistence port** | `src/data/store.ts` | generic record shapes only | instrument validation, file paths |
+| **JSON adapter** | `src/data/json-store.ts` | the port | domain types (it is collection-agnostic) |
+| **Scripts** | `src/scripts/` | domain + data | be imported by domain or data |
+
+Reserved folders (create when the feature exists, not as empty stubs):
+
+- `src/app/` — use-cases (load instruments, later place order, later value position)
+- `src/api/` — HTTP
+- `src/market/` — market-data port + adapters
+- `src/orders/` — order port + adapters
+- `src/auth/` — identity
+
+**Rule:** adapters implement ports; domain never imports an adapter. Swapping JSON → Postgres is a new class behind `Store`, plus a one-line composition change in the script/app entrypoint.
+
+### Repo layout
+
+```
+.
+├── README.md                 ← you are here (source of truth)
+├── package.json
+├── tsconfig.json
+├── data/
+│   ├── sample/               ← committed seed data
+│   │   └── instruments.json
+│   └── db/                   ← live "database"; JSON files gitignored
+└── src/
+    ├── index.ts              ← public imports
+    ├── domain/instrument.ts  ← Instrument + ISIN rules
+    ├── data/
+    │   ├── store.ts          ← Store / Collection port
+    │   └── json-store.ts     ← JSON file adapter
+    └── scripts/load-sample.ts
+```
+
+## Data model: Instrument
+
+An **Instrument** is the **security** (ISIN), not a venue listing. Tickers are convenience labels; they are not unique and not identity. Listings (MIC, quote currency, trading hours) come later as a separate concept.
+
+```ts
+type InstrumentKind = "etf" | "equity" | "bond"; // v1 data: "etf" only
+```
+
+| Field | v1 meaning | Later |
+| --- | --- | --- |
+| `id` | Same string as `isin` | Postgres may use a UUID; keep a unique `isin` column |
+| `isin` | ISO 6166, 12 chars, check digit validated | Unchanged |
+| `kind` | `"etf"` | Discriminated union grows (`equity`, `bond`, …) |
+| `name` | Display name | Unchanged |
+| `ticker` | Common short code (e.g. VWCE) | Move to `Listing` when venues exist |
+| `currency` | Fund/security ISO 4217 | Distinct from listing quote currency |
+| `accumulating` | ETF share-class flag | ETF-only field on the `etf` variant |
+| `terBps` | Optional TER in basis points | Refresh from a data vendor; not live in v1 |
+| `indexName` | Optional benchmark label | Same |
+
+Reserved kinds `equity` and `bond` exist on the TypeScript union so we do not rename `Instrument` later. `parseInstrument` **rejects** them in v1 so sample data cannot quietly exceed first-release scope.
+
+### Sample dataset
+
+Five accumulating UCITS ETFs (illustrative names/TERs, not a live feed):
+
+| ISIN | Ticker | Index |
+| --- | --- | --- |
+| `IE00BK5BQT80` | VWCE | FTSE All-World |
+| `IE00B4L5Y983` | IWDA | MSCI World |
+| `IE00B5BMR087` | CSPX | S&P 500 |
+| `IE00BFMXXD54` | VUAA | S&P 500 |
+| `IE00BKM4GZ66` | IS3N | MSCI Emerging Markets IMI |
+
+Committed at `data/sample/instruments.json`.
+
+## JSON store conventions
+
+The store is a **tiny document DB**, not a bag of ad hoc files.
+
+1. **One collection = one file** `data/db/<collection>.json`. Collection names match `^[a-z][a-z0-9_]*$` so they can become SQL tables later (`instruments`, not `Instruments.json`).
+2. **Envelope** (schema version 1):
+
+   ```json
+   {
+     "collection": "instruments",
+     "version": 1,
+     "records": [{ "id": "IE00BK5BQT80", "...": "..." }]
+   }
+   ```
+
+3. **Every record has a string `id`.** Duplicate ids on `insert` throw `DuplicateIdError`. Missing ids on `update` throw `NotFoundError`. `remove` is idempotent (returns `false` if absent). `upsert` is the seed-data path.
+4. **CRUD is async** (`list`, `getById`, `insert`, `update`, `upsert`, `remove`) so a Postgres adapter can keep the same signatures.
+5. **Writes are atomic** (temp file + `rename`) and serialized per collection in-process. v1 is **single-process**. No file locking across processes.
+6. **Records are cloned** on the way in and out so callers cannot mutate the in-memory snapshot.
+7. **Live DB files are gitignored.** Seed data stays in `data/sample/`. Reload with `npm run load-sample`.
+8. **Domain validation is not the store's job.** `JsonFileStore` persists any `{ id: string }`. `parseInstrument` runs at the boundary (the load script today; an app service tomorrow).
+
+### Swap to Postgres without rewriting domain logic
+
+| JSON v1 | Postgres later |
+| --- | --- |
+| `collection("instruments")` | table `instruments` |
+| `id` string PK | `id` UUID or text PK; unique `isin` |
+| envelope `version` | migrations (still start at v1 of this model) |
+| `insert` / `update` / `upsert` / `remove` | `INSERT` / `UPDATE` / `INSERT … ON CONFLICT` / `DELETE` |
+| `DuplicateIdError` / `NotFoundError` | same error classes from unique violations / 0 rows |
+
+Composition (only this changes at the edges):
+
+```ts
+import type { Store } from "trader-app";
+import { JsonFileStore } from "trader-app";
+// later: import { PostgresStore } from "./data/postgres-store.js";
+
+const store: Store = new JsonFileStore("data/db");
+const instruments = store.collection("instruments");
+```
+
+Do not leak SQL or `fs` into `src/domain/`.
+
+## Incremental path
+
+Each step adds a module or adapter. None requires changing Instrument identity (ISIN) or the `Store` method names.
+
+| Version | Add | Keep |
+| --- | --- | --- |
+| **v1 (this)** | Domain `Instrument`, `Store` port, `JsonFileStore`, sample ETFs | — |
+| **v1.1** | Thin app service: list/get instruments | JSON store |
+| **v2** | `PostgresStore` implementing `Store`; migrate JSON → SQL | Domain unchanged |
+| **v3** | Auth module (who is the user); still no broker | Ports unchanged |
+| **v4** | Market-data **port** (`getLastPrice(isin)`). Stub adapter in-process; real vendor behind the same port | Do not fetch HTTP from domain |
+| **v5** | Orders **port** (`place`, `cancel`, `list`). Single-leg market/limit on one ISIN. Paper adapter first | No multi-leg, no derivatives |
+| **v6** | `equity` / `bond` kinds on the existing union; optional `Listing` entity (ISIN × MIC) | Instrument stays the security |
+| **v7** | Positions as *lots against one ISIN*, not a multi-asset portfolio product | Still no options/futures |
+
+If a later idea cannot be expressed as a new module or a new adapter, it is probably breaking the first design — stop and write an ADR.
+
+**Stub interfaces** (not implemented in v1; implement behind ports when needed):
+
+```ts
+// later: src/market/port.ts
+interface MarketData {
+  getLastPrice(isin: string): Promise<{ isin: string; px: number; ts: Date; currency: string }>;
+}
+
+// later: src/orders/port.ts
+interface OrderService {
+  place(input: { isin: string; side: "buy" | "sell"; qty: number }): Promise<{ id: string; status: string }>;
+}
+```
+
+## Decision log (ADR-lite)
+
+### ADR-1 — Modular monolith, not microservices
+
+- **Decision:** One Node process and one repo with folder boundaries.
+- **Why:** v1 has no scaling, team, or deployment split that would justify a network hop.
+- **Consequences:** Extract a service only when a module (e.g. market data) has an independent lifecycle. Until then, folders + ports are the boundary.
+
+### ADR-2 — TypeScript on Node
+
+- **Decision:** TypeScript (ESM), Node 20+, no framework.
+- **Why:** Greenfield repo; the team asked for a conventional stack and a clear layout. Types make the Instrument union and the Store port explicit.
+- **Consequences:** Python/Java later would be a rewrite. If the team prefers another language before code grows, decide now.
+
+### ADR-3 — Persistence port + JSON adapter
+
+- **Decision:** `Store` / `Collection` in `src/data/store.ts`; `JsonFileStore` writes `data/db/<collection>.json`.
+- **Why:** Need CRUD and collections without running Postgres in v1, and a swap path that does not touch domain files.
+- **Consequences:** No joins, no transactions across collections, no concurrent processes. Good enough for sample instruments; not good enough for orders under load — that is a v2 trigger.
+
+### ADR-4 — Instrument is ISIN-identified; ETF-only data in v1
+
+- **Decision:** One record per ISIN. `id === isin` in v1. Discriminated `kind` with only `etf` persisted. Ticker is a label, not a key.
+- **Why:** First release is “simple single ISINs and ETFs”. Listings and other asset classes are known extension points.
+- **Consequences:** Same ISIN listed on Xetra and LSE is still one instrument. Quote currency and MIC wait for a `Listing` type. Changing `id` to UUID later is a migration, not a domain rename.
+
+### ADR-5 — No UI, no engine, no broker in v1
+
+- **Decision:** Ship README + importable data module + sample JSON only.
+- **Why:** Architecture first. A fake broker API now would freeze the wrong shape.
+- **Consequences:** There is nothing to click and no prices to trade. App, API, and adapters come in the versions above.
+
+### ADR-6 — Seed data is committed; live DB files are not
+
+- **Decision:** `data/sample/` in git; `data/db/*.json` gitignored; `npm run load-sample` upserts seed → live store.
+- **Why:** Repeatable local setup; no accidental commits of experimental records.
+- **Consequences:** Fresh clones have an empty DB until the load script runs.
+
+## How to run / load sample data
+
+Requires Node 20+.
+
+```bash
+npm install
+npm run typecheck
+npm test
+npm run load-sample
+```
+
+`load-sample` writes `data/db/instruments.json` (gitignored) and prints the five ETFs. Run it again: it **upserts** by ISIN, so the file converges to the sample set for those ids (it does not delete extra records you inserted by hand).
+
+Import the module from other TypeScript (via `tsx` or after `npm run build`):
+
+```ts
+import { JsonFileStore, parseInstrument } from "trader-app";
+```
+
+From a clone of this repo, relative imports work the same:
+
+```ts
+import { JsonFileStore } from "./src/data/json-store.ts";
+import { parseInstrument } from "./src/domain/instrument.ts";
+```
+
+## Guidelines for later PRs
+
+- New features get a folder and a port; they do not reach into `json-store.ts`.
+- New instrument kinds extend the union and the parser; they do not create a second “security” type.
+- Sample data stays small and illustrative. Do not scrape or commit a market universe.
+- Update this README (especially the decision log) in the same PR as an architecture change.
+- Do not add a real broker SDK until there is an orders or market-data port for it to implement.
+
+## Open questions
+
+Decisions that need a product owner (Pero) before they harden:
+
+1. Keep working name **trader_app** or pick a real name (still avoid broker-like brands)?
+2. Stay on TypeScript, or switch languages while the repo is still tiny?
+3. Keep `id === ISIN` until Postgres, or introduce UUIDs at first SQL migration?
+4. Is a Europe/UCITS-first sample set (these five ETFs) the right default universe?
+5. When is Postgres mandatory — at first orders, or earlier (multi-user, auth)?
+6. Auth model later: single local user, or multi-user from the start of v3?
