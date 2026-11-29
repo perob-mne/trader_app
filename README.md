@@ -17,7 +17,7 @@ A small trading workbench that starts with a few simple features and grows witho
 - No packaged desktop app (Electron/Tauri). The first window is a local browser page.
 - No portfolios of many holdings, no options, futures, or multi-leg orders.
 - No user accounts, sessions, or authorization.
-- No live market data, no order routing, no positions/PnL engine.
+- No licensed market-data vendor, no order routing, no positions/PnL engine.
 - No real database server in these first versions.
 - No microservices. One process, one repo, clear module boundaries.
 
@@ -30,10 +30,11 @@ A small trading workbench that starts with a few simple features and grows witho
 | Sample of a few UCITS ETFs | Full universe, search, or vendor symbology |
 | JSON file store (collections, ids, CRUD) | Postgres, SQLite, or any networked DB |
 | Domain types + persistence port | Jobs, broker APIs |
-| Sample close series (`prices` collection) | Live/vendor market data |
+| Sample close series (`prices` collection) as seed + cache | Licensed vendor, ticks, or a second asset class |
+| Delayed unofficial Yahoo Finance daily bars for the five sample ETFs | Broker feed, WebSocket quotes, paid API keys |
 | One Vite + React page: pick an ETF, see a line chart | Multi-window desktop shell, watchlists, order ticket |
 
-v1 is a **library-shaped core**, a **sample dataset**, and a **local chart window** over that sample. It is not a trading product yet.
+v1 is a **library-shaped core**, a **sample dataset**, a **local chart window**, and a **MarketData adapter** that fills that chart from delayed Yahoo bars (JSON if Yahoo is down). It is not a trading product yet.
 
 ## Stack
 
@@ -57,24 +58,27 @@ Modular monolith with a persistence **port** and a JSON **adapter**. Later adapt
 ```mermaid
 flowchart TB
   subgraph later [Later versions]
-    MD[Market data port]
     ORD[Orders port]
     AUTH[Auth]
+    VENDOR[Licensed market-data vendor]
   end
 
-  subgraph v1 [v1 / v1.1 in this repo]
+  subgraph v1 [v1.2 in this repo]
     UI[web: Vite + React chart]
     API[api: HTTP /api]
     App[app: catalog]
     Scripts[scripts/load-sample]
     Domain[domain: Instrument, PriceSeries]
+    MD[market: MarketData port]
+    Yahoo[Yahoo unofficial adapter]
+    Cache[JSON cache / sample fallback]
     Port[data: Store / Collection]
     JSON[JsonFileStore]
     Files[("data/db/*.json")]
     Sample[("data/sample/*.json")]
   end
 
-  subgraph futureAdapter [Same port, later adapter]
+  subgraph futureAdapter [Same ports, later adapters]
     PG[PostgresStore]
   end
 
@@ -83,8 +87,12 @@ flowchart TB
   App --> Domain
   App --> Port
   App --> MD
+  MD --> Yahoo
+  MD --> Cache
+  Cache --> Port
   App --> ORD
   App --> AUTH
+  Yahoo -.-> VENDOR
   Scripts --> Domain
   Scripts --> Port
   Port --> JSON
@@ -93,7 +101,7 @@ flowchart TB
   Port -.-> PG
 ```
 
-Call flow: `npm run dev` seeds the JSON store, serves `GET /api/instruments` and `GET /api/instruments/:isin/prices`, and opens a Vite page that lists ETFs and draws one close series. `load-sample` still works on its own. Nothing in `domain/` knows about files or HTTP.
+Call flow: `npm run dev` seeds the JSON store, wires `MarketData` (Yahoo unofficial → JSON cache/sample), serves `GET /api/instruments` and `GET /api/instruments/:isin/prices`, and opens a Vite page that lists ETFs and draws one close series. `load-sample` still works on its own. Nothing in `domain/` knows about files, HTTP, or Yahoo.
 
 ### Module boundaries
 
@@ -102,14 +110,16 @@ Call flow: `npm run dev` seeds the JSON store, serves `GET /api/instruments` and
 | **Domain** | `src/domain/` | nothing below it | `fs`, HTTP, `JsonFileStore` |
 | **Persistence port** | `src/data/store.ts` | generic record shapes only | instrument validation, file paths |
 | **JSON adapter** | `src/data/json-store.ts` | the port | domain types (it is collection-agnostic) |
-| **App** | `src/app/` | domain + store port | `JsonFileStore`, HTTP, React |
-| **API** | `src/api/` | app + data adapters | React |
-| **Web UI** | `web/` | HTTP JSON from `/api` | the JSON store, Node `fs` |
-| **Scripts** | `src/scripts/` | app + data | be imported by domain |
+| **App** | `src/app/` | domain + store port + market port | `JsonFileStore`, Yahoo HTTP, React |
+| **Market port** | `src/market/port.ts` | domain `PricePoint` | `fs`, React |
+| **Yahoo adapter** | `src/market/yahoo.ts` | market port | domain validation beyond ETF/ISIN checks |
+| **JSON cache adapter** | `src/market/cached.ts` | market port + store port | React |
+| **API** | `src/api/` | app + data + market adapters | React |
+| **Web UI** | `web/` | HTTP JSON from `/api` | the JSON store, Node `fs`, Yahoo |
+| **Scripts** | `src/scripts/` | app + data + market | be imported by domain |
 
 Reserved folders (create when the feature exists, not as empty stubs):
 
-- `src/market/` — market-data port + adapters
 - `src/orders/` — order port + adapters
 - `src/auth/` — identity
 
@@ -136,6 +146,7 @@ Reserved folders (create when the feature exists, not as empty stubs):
     │   ├── store.ts          ← Store / Collection port
     │   └── json-store.ts     ← JSON file adapter
     ├── app/                  ← catalog + sample loader
+    ├── market/               ← MarketData port, Yahoo adapter, JSON cache
     ├── api/server.ts         ← GET /api/instruments, /prices
     └── scripts/              ← load-sample, dev
 ```
@@ -178,19 +189,66 @@ Committed at `data/sample/instruments.json`.
 
 ## Data model: PriceSeries
 
-One JSON record per ISIN in collection `prices`. Nested `points` are sample **daily closes**, not ticks and not a live feed.
+One JSON record per ISIN in collection `prices`. Nested `points` are **daily closes**. After a successful Yahoo fetch, this collection is the **cache** (quote currency, e.g. EUR on Xetra). If Yahoo is down, the last cache or the committed **sample** series is returned instead.
 
 | Field | v1 meaning | Later |
 | --- | --- | --- |
 | `id` | Same string as `isin` | May flatten to `price_bars(isin, date)` in SQL |
 | `isin` | Instrument identity | Unchanged |
-| `currency` | Series currency (ISO 4217) | Distinct from listing quote currency |
-| `points[].date` | `YYYY-MM-DD` (UTC calendar day) | Unchanged |
-| `points[].close` | Synthetic close > 0 | Vendor bar; do not fetch HTTP from domain |
+| `currency` | Series/quote currency (ISO 4217) | Distinct from instrument fund currency |
+| `points[].date` | `YYYY-MM-DD` (exchange calendar day) | Unchanged |
+| `points[].close` | Daily close > 0 (Yahoo or sample) | Licensed vendor bar; do not fetch HTTP from domain |
 
-The chart UI selects **one** ISIN at a time (v1 constraint). Sample points are generated, illustrative, and labelled in the UI as not live market data.
+The chart UI selects **one** ISIN at a time (v1 constraint). Sample points remain in `data/sample/prices.json` as the offline seed. Live/cached rows in `data/db/prices.json` may also store adapter metadata (`source`, `fetchedAt`, `vendorSymbol`, `quote`) that `parsePriceSeries` ignores.
 
-Committed at `data/sample/prices.json`.
+## Market data (v1.2)
+
+Live fetch is a **MarketData adapter**. The JSON `Store` / `Collection` port is unchanged: `prices` is fallback and cache.
+
+### Source
+
+**Yahoo Finance v8 chart API** (unofficial, no API key):
+
+- Hosts: `https://query1.finance.yahoo.com` then `https://query2.finance.yahoo.com`
+- Path: `/v8/finance/chart/{symbol}?interval=1d&range=1y`
+- Symbols (adapter-owned, not domain identity):
+
+| ISIN | Yahoo symbol | Typical quote currency |
+| --- | --- | --- |
+| `IE00BK5BQT80` | `VWCE.DE` | EUR |
+| `IE00B4L5Y983` | `IWDA.AS` | EUR |
+| `IE00B5BMR087` | `CSPX.L` | USD |
+| `IE00BFMXXD54` | `VUAA.L` | USD |
+| `IE00BKM4GZ66` | `IS3N.DE` | EUR |
+
+The adapter rejects non-`ETF` Yahoo `instrumentType` values and unmapped ISINs. LSE pence quotes (`GBp` / `GBX`) are converted to GBP.
+
+**Disclaimer:** this is not Yahoo's official API, not a licensed market-data feed, and not suitable for trading or NAV. Quotes are typically **delayed 15+ minutes**. Yahoo may change, throttle, or block the endpoints without notice. `trader_app` will then show cached or sample JSON and a warning in the UI.
+
+No API key is required. There is no Homebrew step; Node 20+ from the Node pkg (or similar) is enough.
+
+### Rate limits and caching
+
+Yahoo does not publish an SLA for this unofficial endpoint. In practice it rate-limits (HTTP 429) and occasionally 401s the quote endpoint; this app **does not call** `/v7/finance/quote`.
+
+| Lever | Default | Env |
+| --- | --- | --- |
+| In-process + JSON TTL | 15 minutes | `MARKET_CACHE_TTL_MS` |
+| Chart range | `1y` daily | `YAHOO_RANGE` |
+| Force sample JSON (offline) | Yahoo on | `MARKET_DATA=json` |
+| Warm-up gap | 150 ms between ISINs | — |
+
+`npm run dev` prefetches the five sample ISINs once (best-effort). Further chart clicks reuse memory/JSON until TTL expiry. Do not point a public internet client at this process — it is a local workbench.
+
+### Fallback order
+
+1. Fresh in-memory series (within TTL)
+2. Fresh `data/db/prices.json` row from a previous Yahoo fetch
+3. Live Yahoo chart request (query1, then query2)
+4. Stale cache or sample JSON, with `warning` on the payload
+5. HTTP 502 only if the ISIN has no JSON series at all
+
+`npm run load-sample` re-seeds sample closes into `data/db/`. The next Yahoo fetch overwrites that cache for mapped ISINs.
 
 ## JSON store conventions
 
@@ -245,21 +303,22 @@ Each step adds a module or adapter. None requires changing Instrument identity (
 | --- | --- | --- |
 | **v1 (this)** | Domain `Instrument`, `Store` port, `JsonFileStore`, sample ETFs | — |
 | **v1.1 (this)** | `PriceSeries`, `prices` collection, catalog app service, local HTTP API, Vite chart window | JSON store, ETFs only, one ISIN on the chart |
+| **v1.2 (this)** | `MarketData` port, unofficial Yahoo adapter, JSON cache/fallback, delayed chart | Store port unchanged; ETFs/ISINs only; no API key |
 | **v2** | `PostgresStore` implementing `Store`; migrate JSON → SQL | Domain unchanged |
 | **v3** | Auth module (who is the user); still no broker | Ports unchanged |
-| **v4** | Market-data **port** (`getLastPrice(isin)`). Stub adapter in-process; real vendor behind the same port | Do not fetch HTTP from domain |
+| **v4** | Swap Yahoo for a **licensed** vendor behind the same `MarketData` port | Do not fetch HTTP from domain |
 | **v5** | Orders **port** (`place`, `cancel`, `list`). Single-leg market/limit on one ISIN. Paper adapter first | No multi-leg, no derivatives |
 | **v6** | `equity` / `bond` kinds on the existing union; optional `Listing` entity (ISIN × MIC) | Instrument stays the security |
 | **v7** | Positions as *lots against one ISIN*, not a multi-asset portfolio product | Still no options/futures |
 
 If a later idea cannot be expressed as a new module or a new adapter, it is probably breaking the first design — stop and write an ADR.
 
-**Stub interfaces** (not implemented in v1; implement behind ports when needed):
+**Ports** (market-data is implemented; orders still later):
 
 ```ts
-// later: src/market/port.ts
+// src/market/port.ts (v1.2)
 interface MarketData {
-  getLastPrice(isin: string): Promise<{ isin: string; px: number; ts: Date; currency: string }>;
+  getSeries(isin: string): Promise<MarketSeries>;
 }
 
 // later: src/orders/port.ts
@@ -296,9 +355,15 @@ interface OrderService {
 
 ### ADR-5 — No engine, no broker in v1
 
-- **Decision:** No trading engine, no broker SDK, no live market-data vendor.
+- **Decision:** No trading engine, no broker SDK, no licensed market-data vendor.
 - **Why:** Architecture first. A fake broker API now would freeze the wrong shape.
-- **Consequences:** The chart uses sample JSON closes. Real `MarketData` / `OrderService` ports stay later (v4/v5).
+- **Consequences:** Orders stay later (v5). Delayed unofficial prices arrived in v1.2 behind `MarketData` (ADR-9) without a broker.
+
+### ADR-6 — Seed data is committed; live DB files are not
+
+- **Decision:** `data/sample/` in git; `data/db/*.json` gitignored; `npm run load-sample` upserts seed → live store.
+- **Why:** Repeatable local setup; no accidental commits of experimental records.
+- **Consequences:** Fresh clones have an empty DB until the load script runs.
 
 ### ADR-7 — Browser window (Vite + React), not Electron
 
@@ -308,15 +373,15 @@ interface OrderService {
 
 ### ADR-8 — Sample `prices` collection, one series per ISIN
 
-- **Decision:** `Store.collection("prices")` holds one record per ISIN (`id === isin`) with nested `{ date, close }` points. Seed data is synthetic weekdays, not a scraped history.
-- **Why:** The chart needs a history; the JSON store is collection-oriented; v1 still forbids live market data and still shows a single ISIN.
-- **Consequences:** Nested points are a document shape. A later Postgres adapter can flatten to `price_bars(isin, date)` while `createCatalog().getPriceSeries` keeps returning this DTO. Do not treat these numbers as tradable.
+- **Decision:** `Store.collection("prices")` holds one record per ISIN (`id === isin`) with nested `{ date, close }` points. Seed data is synthetic weekdays.
+- **Why:** The chart needs a history; the JSON store is collection-oriented; v1 still shows a single ISIN.
+- **Consequences:** Nested points are a document shape. A later Postgres adapter can flatten to `price_bars(isin, date)` while `createCatalog().getPriceSeries` keeps returning this DTO. From v1.2 this collection is also the Yahoo cache (ADR-9). Sample numbers are not tradable; neither are unofficial Yahoo closes.
 
-### ADR-6 — Seed data is committed; live DB files are not
+### ADR-9 — Unofficial Yahoo Finance adapter, JSON remains cache/fallback
 
-- **Decision:** `data/sample/` in git; `data/db/*.json` gitignored; `npm run load-sample` upserts seed → live store.
-- **Why:** Repeatable local setup; no accidental commits of experimental records.
-- **Consequences:** Fresh clones have an empty DB until the load script runs.
+- **Decision:** Pull the `MarketData` port forward from the old v4 slot. Default adapter is Yahoo's unofficial v8 chart (no API key). `prices` JSON is cache + sample fallback. Env `MARKET_DATA=json` skips the network.
+- **Why:** The v1 chart needed real (or delayed) ETF prices without Homebrew, without a paid key, and without breaking the Store port. Yahoo chart worked for all five sample ISINs from this environment; the official quote endpoint returned 401 and is not used.
+- **Consequences:** Delayed, unofficial, ETF-only. Yahoo may throttle or break. Domain still does not fetch HTTP. A licensed vendor later implements the same `getSeries(isin)` port (the former v4 step). Do not scrape a universe or add equities.
 
 ## How to run / load sample data
 
@@ -330,9 +395,15 @@ npm run load-sample
 npm run dev
 ```
 
-Then open **http://127.0.0.1:5173**. Pick an ETF in the left list; the line chart is that ISIN's sample closes.
+Then open **http://127.0.0.1:5173**. Pick an ETF in the left list; the line chart is that ISIN's delayed Yahoo closes (or sample JSON if Yahoo fails).
 
-`dev` loads sample instruments + prices into `data/db/`, serves the API on `http://127.0.0.1:8787`, and proxies `/api` from Vite. `load-sample` writes `data/db/instruments.json` and `data/db/prices.json` (gitignored) and prints the five ETFs. Run it again: it **upserts** by ISIN, so the file converges to the sample set for those ids (it does not delete extra records you inserted by hand).
+No API key. Offline / tests:
+
+```bash
+MARKET_DATA=json npm run dev
+```
+
+`dev` loads sample instruments + prices into `data/db/`, wires Yahoo → JSON cache, serves the API on `http://127.0.0.1:8787`, and proxies `/api` from Vite. `load-sample` writes `data/db/instruments.json` and `data/db/prices.json` (gitignored) and prints the five ETFs. Run it again: it **upserts** by ISIN, so the file converges to the sample set for those ids (it does not delete extra records you inserted by hand). The next live fetch overwrites cached Yahoo bars for mapped ISINs.
 
 Import the module from other TypeScript (via `tsx` or after `npm run build`):
 
@@ -353,8 +424,9 @@ import { parseInstrument } from "./src/domain/instrument.ts";
 - New instrument kinds extend the union and the parser; they do not create a second “security” type.
 - Sample data stays small and illustrative. Do not scrape or commit a market universe.
 - The chart stays on **one ISIN**. A comparison overlay or watchlist is a later product decision.
+- New market-data vendors implement `MarketData`; they do not fetch from `src/domain/` or from the React tree.
 - Update this README (especially the decision log) in the same PR as an architecture change.
-- Do not add a real broker SDK until there is an orders or market-data port for it to implement.
+- Do not add a real broker SDK until there is an orders port for it to implement.
 
 ## Open questions
 

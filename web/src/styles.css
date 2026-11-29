@@ -184,6 +184,29 @@ body,
   color: var(--down);
 }
 
+.warning {
+  color: #e6c07b;
+  font-size: 0.9rem;
+}
+
+.badge {
+  margin: 10px 0 0;
+  font-size: 0.78rem;
+  letter-spacing: 0.02em;
+}
+
+.badge.delayed {
+  color: var(--accent);
+}
+
+.badge.cache {
+  color: #c3b4ff;
+}
+
+.badge.sample {
+  color: var(--muted);
+}
+
 .chart-wrap {
   background: var(--panel);
   border: 1px solid var(--line);

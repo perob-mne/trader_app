@@ -16,7 +16,7 @@
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit && tsc --noEmit -p web/tsconfig.json",
-    "test": "tsx --test src/domain/instrument.test.ts src/domain/price-series.test.ts src/data/json-store.test.ts src/app/catalog.test.ts src/api/server.test.ts",
+    "test": "tsx --test src/domain/instrument.test.ts src/domain/price-series.test.ts src/data/json-store.test.ts src/app/catalog.test.ts src/api/server.test.ts src/market/yahoo.test.ts src/market/cached.test.ts",
     "load-sample": "tsx src/scripts/load-sample.ts",
     "dev": "tsx src/scripts/dev.ts"
   },

@@ -41,6 +41,40 @@ test("catalog lists ETFs and returns the matching price series", async () => {
   const series = await catalog.getPriceSeries(vwce.isin);
   assert.equal(series.points.length, 2);
   assert.equal(series.points.at(-1)?.close, 130.82);
+  assert.equal(series.source, "sample");
+});
+
+test("catalog prefers the market-data adapter when one is wired", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "trader-catalog-"));
+  const store = new JsonFileStore(dir);
+  await store.collection("instruments").insert(vwce);
+  await store.collection<PriceSeries>("prices").insert({
+    id: vwce.isin,
+    isin: vwce.isin,
+    currency: "USD",
+    points: [
+      { date: "2026-11-26", close: 129.4 },
+      { date: "2026-11-27", close: 130.82 },
+    ],
+  });
+
+  const catalog = createCatalog(store, {
+    async getSeries(isin) {
+      return {
+        id: isin,
+        isin,
+        currency: "EUR",
+        points: [{ date: "2026-11-28", close: 165.46 }],
+        source: "yahoo",
+        delayed: true,
+        vendorSymbol: "VWCE.DE",
+        quote: { last: 165.46, currency: "EUR" },
+      };
+    },
+  });
+  const series = await catalog.getPriceSeries(vwce.isin);
+  assert.equal(series.source, "yahoo");
+  assert.equal(series.quote?.last, 165.46);
 });
 
 test("catalog 404s when the ISIN has no instrument", async () => {
