@@ -1,5 +1,6 @@
 node_modules/
 dist/
+web/dist/
 *.log
 data/db/*.json
 data/db/*.tmp
